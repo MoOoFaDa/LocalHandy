@@ -744,7 +744,7 @@
       "updateChecks": {
         "label": "Ստուգել թարմացումները",
         "description": "Ավտոմատ ստուգել Handy-ի նոր տարբերակների առկայությունը",
-        "lockedDescription": "Անջատված է համակարգի կարգավորմամբ (HANDY_DISABLE_UPDATER)"
+        "lockedDescription": "Անջատված է համակարգի կարգավորմամբ"
       },
       "whatsNewPreview": {
         "title": "Նախադիտել նորույթները",

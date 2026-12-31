@@ -744,7 +744,7 @@
       "updateChecks": {
         "label": "Frissítések keresése",
         "description": "A Handy új verzióinak automatikus keresése",
-        "lockedDescription": "A rendszerkonfiguráció letiltotta (HANDY_DISABLE_UPDATER)"
+        "lockedDescription": "A rendszerkonfiguráció letiltotta"
       },
       "whatsNewPreview": {
         "title": "Újdonságok előnézete",

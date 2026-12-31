@@ -1,0 +1,13 @@
+{
+  "productName": "LocalHandy",
+  "identifier": "com.moofada.localhandy",
+  "bundle": {
+    "icon": ["icons/localhandy.ico"],
+    "windows": {
+      "signCommand": null,
+      "nsis": {
+        "installerIcon": "icons/localhandy.ico"
+      }
+    }
+  }
+}

@@ -744,7 +744,7 @@
       "updateChecks": {
         "label": "Comproveu si hi ha actualitzacions",
         "description": "Comprova automàticament si hi ha versions noves del Handy",
-        "lockedDescription": "Desactivat per la configuració del sistema (HANDY_DISABLE_UPDATER)"
+        "lockedDescription": "Desactivat per la configuració del sistema"
       },
       "whatsNewPreview": {
         "title": "Previsualització de les novetats",

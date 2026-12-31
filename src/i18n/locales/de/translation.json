@@ -744,7 +744,7 @@
       "updateChecks": {
         "label": "Nach Updates suchen",
         "description": "Automatisch nach neuen Versionen von Handy suchen",
-        "lockedDescription": "Durch Systemkonfiguration deaktiviert (HANDY_DISABLE_UPDATER)"
+        "lockedDescription": "Durch Systemkonfiguration deaktiviert"
       },
       "whatsNewPreview": {
         "title": "Vorschau der Neuerungen",

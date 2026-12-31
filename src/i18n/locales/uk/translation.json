@@ -744,7 +744,7 @@
       "updateChecks": {
         "label": "Перевірка оновлень",
         "description": "Автоматично перевіряти наявність нових версій Handy",
-        "lockedDescription": "Вимкнено системною конфігурацією (HANDY_DISABLE_UPDATER)"
+        "lockedDescription": "Вимкнено системною конфігурацією"
       },
       "whatsNewPreview": {
         "title": "Попередній перегляд новин",
