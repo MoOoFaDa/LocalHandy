@@ -637,7 +637,7 @@ impl TranscriptionManager {
                 false,
                 false,
                 false,
-                languages,
+                languages.clone(),
             );
             *self.tinyasr.lock().unwrap() = Some(LoadedTinyAsr {
                 model_id: model_id.to_string(),
