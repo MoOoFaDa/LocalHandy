@@ -30,6 +30,7 @@ mod signal_handle;
 mod system_languages;
 mod transcription_coordinator;
 mod transcription_hook;
+mod tinyasr_core;
 pub mod tinyasr_engine;
 mod tray;
 mod tray_i18n;

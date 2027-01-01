@@ -245,7 +245,8 @@ impl Drop for StreamWorkerGuard {
 #[derive(Clone)]
 struct LoadedTinyAsr {
     model_id: String,
-    engine: Arc<TinyAsrEngine>,
+    engine: Arc<Mutex<TinyAsrEngine>>,
+    languages: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -254,8 +255,8 @@ pub struct TranscriptionManager {
     /// and recovery from crashes and hangs.
     engine: EngineSupervisor,
     /// TinyASR is a separate in-process, batch-only engine; existing GGUF/GGML
-    /// models continue through `engine` unchanged. The mutex only protects
-    /// replacement of the shared engine handle, never inference itself.
+    /// models continue through `engine` unchanged. This outer mutex only
+    /// protects cloning/replacing the loaded handle; status uses an atomic.
     tinyasr: Arc<Mutex<Option<LoadedTinyAsr>>>,
     tinyasr_loaded: Arc<AtomicBool>,
     model_manager: Arc<ModelManager>,
@@ -629,8 +630,8 @@ impl TranscriptionManager {
                     return Err(anyhow::anyhow!(error_msg));
                 }
             };
-            let tinyasr = Arc::new(tinyasr);
             let languages = tinyasr.languages().to_vec();
+            let tinyasr = Arc::new(Mutex::new(tinyasr));
             self.model_manager.set_runtime_capabilities(
                 model_id,
                 false,
@@ -641,6 +642,7 @@ impl TranscriptionManager {
             *self.tinyasr.lock().unwrap() = Some(LoadedTinyAsr {
                 model_id: model_id.to_string(),
                 engine: tinyasr,
+                languages,
             });
             *self.current_model_id.lock().unwrap() = Some(model_id.to_string());
             self.tinyasr_loaded.store(true, Ordering::Release);
@@ -1189,7 +1191,7 @@ impl TranscriptionManager {
                 .identify(&path, speech, allowed)
                 .map_err(IdentifyError::Failed)
         });
-        let languages = loaded.engine.languages();
+        let languages = loaded.languages.as_slice();
         let selected = language.language.as_deref().and_then(|wanted| {
             languages
                 .iter()
@@ -1214,7 +1216,11 @@ impl TranscriptionManager {
                 },
             };
         }
-        let text = loaded.engine.transcribe_pcm(&audio, &selected)?;
+        let text = loaded
+            .engine
+            .lock()
+            .unwrap()
+            .transcribe_pcm(&audio, &selected)?;
         let setup = RunSetup {
             run_options: RunOptions::default(),
             language,
