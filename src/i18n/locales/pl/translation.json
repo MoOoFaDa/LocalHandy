@@ -428,6 +428,12 @@
         "delete": "Usuń modele",
         "deleteFailed": "Nie udało się usunąć niektórych starych modeli. Szczegóły znajdziesz w dzienniku."
       },
+      "importTinyasr": {
+        "label": "Import TinyASR model",
+        "tooltip": "Select a .tzf or .tzf.gz file. Handy copies it and leaves your original untouched.",
+        "success": "TinyASR model imported",
+        "failed": "Could not import TinyASR model"
+      },
       "rescan": {
         "label": "Skanuj ponownie",
         "tooltip": "Skanuj ponownie w poszukiwaniu modeli dodanych do folderu modeli lub pamięci podręcznej Hugging Face poza Handy"

@@ -104,6 +104,17 @@ fn canonicalize_supported_languages(languages: Vec<String>) -> Vec<String> {
     canonical
 }
 
+fn tinyasr_model_stem_and_extension(filename: &str) -> Option<(&str, &str)> {
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".tzf.gz") {
+        Some((&filename[..filename.len() - ".tzf.gz".len()], "tzf.gz"))
+    } else if lower.ends_with(".tzf") {
+        Some((&filename[..filename.len() - ".tzf".len()], "tzf"))
+    } else {
+        None
+    }
+}
+
 /// One downloadable quantization of a catalog model. (Its sha256, the trust
 /// anchor for mirror downloads, stays in the catalog: see
 /// `catalog::mirror_fallbacks`.)
@@ -1068,6 +1079,9 @@ impl ModelManager {
         {
             warn!("Failed to discover custom models: {}", e);
         }
+        if let Err(e) = Self::discover_custom_tinyasr_models(&models_dir, &mut available_models) {
+            warn!("Failed to discover custom TinyASR models: {}", e);
+        }
 
         // Auto-discover transcribe-cpp GGUF models already in the shared HF cache.
         Self::discover_hf_cache_models(&mut available_models);
@@ -1173,6 +1187,9 @@ impl ModelManager {
         if let Err(e) = Self::discover_custom_transcribe_models(&self.models_dir, &mut snapshot) {
             warn!("Rescan: failed to discover custom models: {}", e);
         }
+        if let Err(e) = Self::discover_custom_tinyasr_models(&self.models_dir, &mut snapshot) {
+            warn!("Rescan: failed to discover custom TinyASR models: {}", e);
+        }
         Self::discover_hf_cache_models(&mut snapshot);
 
         // Merge only the genuinely-new ids back into the live registry. `or_insert`
@@ -1202,10 +1219,63 @@ impl ModelManager {
         models.get(model_id).cloned()
     }
 
-    /// Reconcile a model's advertised capabilities with the ground truth from the
-    /// loaded model (transcribe-cpp's GGUF-derived capabilities), overwriting the
-    /// pre-download view (catalog metadata or a header probe — see
-    /// [`super::model_capabilities`]).
+    pub fn models_dir(&self) -> &Path {
+        &self.models_dir
+    }
+
+    /// Copy an imported TinyASR model into Handy's app-owned models directory.
+    /// The caller's source file is never moved, overwritten, or deleted.
+    pub fn import_tinyasr_model(&self, source: &Path) -> Result<()> {
+        if !source.is_file() {
+            anyhow::bail!("Selected TinyASR model is not a regular file");
+        }
+        crate::tinyasr_engine::validate_import(source)?;
+        let filename = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| anyhow::anyhow!("Selected TinyASR model has an invalid filename"))?;
+        let (stem, extension) = tinyasr_model_stem_and_extension(filename)
+            .ok_or_else(|| anyhow::anyhow!("TinyASR imports must end in .tzf or .tzf.gz"))?;
+        let import_dir = self.models_dir.join("tinyasr");
+        fs::create_dir_all(&import_dir)?;
+
+        for suffix in 0u32.. {
+            let candidate = if suffix == 0 {
+                filename.to_string()
+            } else {
+                format!("{stem} ({suffix}).{extension}")
+            };
+            let target = import_dir.join(&candidate);
+            let partial = import_dir.join(format!("{candidate}.partial"));
+            if target.exists() || partial.exists() {
+                continue;
+            }
+            let result = (|| -> Result<()> {
+                let mut input = fs::File::open(source)?;
+                let mut output = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&partial)?;
+                std::io::copy(&mut input, &mut output)?;
+                output.sync_all()?;
+                drop(output);
+                fs::rename(&partial, &target)?;
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = fs::remove_file(&partial);
+            }
+            result?;
+            info!("Imported TinyASR model copy to {:?}; source left untouched", target);
+            return Ok(());
+        }
+        unreachable!("u32 suffix space exhausted")
+    }
+
+    /// Reconcile a model's advertised capabilities with the loaded engine's
+    /// ground truth (TinyASR's runtime language list or transcribe-cpp's
+    /// GGUF-derived capabilities), overwriting the pre-load view (catalog
+    /// metadata or a header probe — see [`super::model_capabilities`]).
     ///
     /// This corrects the header probe's gaps. It matters most for **streaming**
     /// (transcribe-cpp infers it at load for parakeet/streaming families, where
@@ -1665,6 +1735,71 @@ impl ModelManager {
             );
         }
 
+        Ok(())
+    }
+
+    /// Discover imported TinyASR `.tzf` and `.tzf.gz` models. These remain
+    /// distinct from the existing transcribe-cpp model discovery and are only
+    /// routed to TinyASR at transcription time.
+    fn discover_custom_tinyasr_models(
+        models_dir: &Path,
+        available_models: &mut HashMap<String, ModelInfo>,
+    ) -> Result<()> {
+        let import_dir = models_dir.join("tinyasr");
+        if !import_dir.exists() {
+            return Ok(());
+        }
+        for entry in fs::read_dir(&import_dir)? {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    warn!("Failed to read TinyASR model directory entry: {}", error);
+                    continue;
+                }
+            };
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(filename) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if filename.starts_with('.') || !crate::tinyasr_engine::is_tinyasr_model_name(filename) {
+                continue;
+            }
+            let Some((stem, _)) = tinyasr_model_stem_and_extension(filename) else {
+                continue;
+            };
+            let model_id = format!("tinyasr:{filename}");
+            let stored_filename = Path::new("tinyasr").join(filename).to_string_lossy().to_string();
+            if available_models.contains_key(&model_id) {
+                continue;
+            }
+            let size_mb = path.metadata().map(|metadata| metadata.len() / (1024 * 1024)).unwrap_or(0);
+            available_models.insert(
+                model_id.clone(),
+                ModelInfo {
+                    id: model_id.clone(),
+                    name: format!("{stem} (TinyASR)"),
+                    description: "Local TinyASR model".to_string(),
+                    filename: stored_filename,
+                    source: ModelSource::Local,
+                    size_mb,
+                    is_downloaded: true,
+                    is_downloading: false,
+                    partial_size: 0,
+                    accuracy_score: 0.0,
+                    speed_score: 0.0,
+                    supports_translation: false,
+                    is_recommended: false,
+                    supported_languages: Vec::new(),
+                    supports_language_selection: false,
+                    is_custom: true,
+                    supports_streaming: false,
+                    supports_language_detection: false,
+                },
+            );
+        }
         Ok(())
     }
 

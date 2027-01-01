@@ -428,6 +428,12 @@
         "delete": "Ջնջել մոդելները",
         "deleteFailed": "Որոշ հին մոդելներ չհաջողվեց ջնջել։ Մանրամասների համար ստուգեք մատյանը։"
       },
+      "importTinyasr": {
+        "label": "Import TinyASR model",
+        "tooltip": "Select a .tzf or .tzf.gz file. Handy copies it and leaves your original untouched.",
+        "success": "TinyASR model imported",
+        "failed": "Could not import TinyASR model"
+      },
       "rescan": {
         "label": "Կրկին սկանավորել",
         "tooltip": "Կրկին սկանավորել՝ Handy-ից դուրս մոդելների պանակում կամ Hugging Face-ի քեշում ավելացված մոդելները գտնելու համար"

@@ -428,6 +428,12 @@
         "delete": "मोडेलहरू मेटाउनुहोस्",
         "deleteFailed": "केही पुराना मोडेलहरू मेटाउन सकिएन। विवरणका लागि लग हेर्नुहोस्।"
       },
+      "importTinyasr": {
+        "label": "Import TinyASR model",
+        "tooltip": "Select a .tzf or .tzf.gz file. Handy copies it and leaves your original untouched.",
+        "success": "TinyASR model imported",
+        "failed": "Could not import TinyASR model"
+      },
       "rescan": {
         "label": "फेरि स्क्यान गर्नुहोस्",
         "tooltip": "Handy बाहिरबाट मोडेल फोल्डर वा Hugging Face क्यासमा थपिएका मोडेलहरू फेरि स्क्यान गर्नुहोस्"

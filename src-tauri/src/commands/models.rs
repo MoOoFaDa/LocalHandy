@@ -37,6 +37,24 @@ pub async fn rescan_local_models(
         .map_err(|e| e.to_string())
 }
 
+/// Copy a user-selected TinyASR model into Handy's model directory without
+/// modifying or removing the selected source file.
+#[tauri::command]
+#[specta::specta]
+pub async fn import_tinyasr_model(
+    model_manager: State<'_, Arc<ModelManager>>,
+    source_path: String,
+) -> Result<(), String> {
+    let mm = model_manager.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        mm.import_tinyasr_model(std::path::Path::new(&source_path))?;
+        mm.rescan_local_models()
+    })
+    .await
+    .map_err(|e| format!("TinyASR import task panicked: {e}"))?
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn download_model(

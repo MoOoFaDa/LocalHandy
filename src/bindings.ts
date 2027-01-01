@@ -792,6 +792,14 @@ async isModelLoading() : Promise<Result<boolean, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async importTinyasrModel(sourcePath: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("import_tinyasr_model", { sourcePath }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Re-scan local sources (custom models dir + shared HF cache) for models added
  * since launch

@@ -67,6 +67,8 @@ symphonia-adapter-libopus = "0.2.9"
 rubato = "5"
 handy-recorder = "0.1.2"
 reqwest = { version = "0.12", features = ["json", "stream", "gzip", "brotli", "deflate"] }
+flate2 = "1"
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454" }
 futures-util = "0.3"
 rustfft = "6.4.0"
 strsim = "0.11.0"

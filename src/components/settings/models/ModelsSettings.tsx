@@ -1,7 +1,10 @@
 import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { RefreshCw } from "lucide-react";
+import { FolderPlus, RefreshCw } from "lucide-react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { commands } from "@/bindings";
+import { notify } from "@/stores/noticeStore";
 import { useModelStore } from "@/stores/modelStore";
 import {
   ModelTable,
@@ -36,6 +39,61 @@ const Rescan: React.FC = () => {
         />
       </button>
     </Tooltip>
+  );
+};
+
+const ImportTinyAsr: React.FC = () => {
+  const { t } = useTranslation();
+  const [importing, setImporting] = useState(false);
+
+  const importModel = async () => {
+    setImporting(true);
+    try {
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        filters: [
+          {
+            name: t("settings.models.importTinyasr.label"),
+            extensions: ["tzf", "gz"],
+          },
+        ],
+      });
+      if (!selected || Array.isArray(selected)) return;
+
+      const result = await commands.importTinyasrModel(selected);
+      if (result.status === "ok") {
+        await useModelStore.getState().loadModels();
+        notify({ title: t("settings.models.importTinyasr.success") });
+      } else {
+        notify({
+          title: t("settings.models.importTinyasr.failed"),
+          detail: result.error,
+          level: "error",
+        });
+      }
+    } catch (error) {
+      notify({
+        title: t("settings.models.importTinyasr.failed"),
+        detail: String(error),
+        level: "error",
+      });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void importModel()}
+      disabled={importing}
+      title={t("settings.models.importTinyasr.tooltip")}
+      className="inline-flex h-[28px] items-center gap-[6px] rounded-[7px] border border-line-strong px-[9px] text-small font-medium text-ink-2 hover:bg-wash hover:text-text disabled:cursor-default disabled:opacity-60 focus:outline-none focus-visible:ring-1 focus-visible:ring-logo-primary"
+    >
+      <FolderPlus className="size-[13px]" aria-hidden="true" />
+      {t("settings.models.importTinyasr.label")}
+    </button>
   );
 };
 
@@ -141,15 +199,18 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
           grades are for. */}
       <div className="mb-[16px] flex flex-none items-center justify-between gap-[12px] px-[12px]">
         <h1 className="text-xl font-semibold">{t("settings.models.title")}</h1>
-        {onChangeLanguages && (
-          <button
-            type="button"
-            onClick={onChangeLanguages}
-            className="shrink-0 cursor-pointer text-sm text-text underline decoration-line-strong underline-offset-[3px] hover:decoration-text focus:outline-none focus-visible:ring-1 focus-visible:ring-logo-primary"
-          >
-            {t("settings.models.changeLanguages")}
-          </button>
-        )}
+        <div className="flex shrink-0 items-center gap-[10px]">
+          <ImportTinyAsr />
+          {onChangeLanguages && (
+            <button
+              type="button"
+              onClick={onChangeLanguages}
+              className="cursor-pointer text-sm text-text underline decoration-line-strong underline-offset-[3px] hover:decoration-text focus:outline-none focus-visible:ring-1 focus-visible:ring-logo-primary"
+            >
+              {t("settings.models.changeLanguages")}
+            </button>
+          )}
+        </div>
       </div>
       <div className="mx-[12px] mb-[16px] flex-none empty:hidden">
         <RetiredModelsNotice />

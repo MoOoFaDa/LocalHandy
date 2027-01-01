@@ -19,6 +19,7 @@ use crate::overlay;
 use crate::settings::{
     get_settings, AppSettings, ChineseScript, ModelUnloadTimeout, TranscribeAcceleratorSetting,
 };
+use crate::tinyasr_engine::TinyAsrEngine;
 use anyhow::Result;
 use chunked::{ChunkSetup, ChunkedDecode};
 use live::LiveSession;
@@ -242,10 +243,21 @@ impl Drop for StreamWorkerGuard {
 }
 
 #[derive(Clone)]
+struct LoadedTinyAsr {
+    model_id: String,
+    engine: Arc<TinyAsrEngine>,
+}
+
+#[derive(Clone)]
 pub struct TranscriptionManager {
-    /// The transcribe-cpp engine: owns the worker process, its model, and
-    /// recovery from crashes and hangs.
+    /// The existing transcribe-cpp engine: owns the worker process, its model,
+    /// and recovery from crashes and hangs.
     engine: EngineSupervisor,
+    /// TinyASR is a separate in-process, batch-only engine; existing GGUF/GGML
+    /// models continue through `engine` unchanged. The mutex only protects
+    /// replacement of the shared engine handle, never inference itself.
+    tinyasr: Arc<Mutex<Option<LoadedTinyAsr>>>,
+    tinyasr_loaded: Arc<AtomicBool>,
     model_manager: Arc<ModelManager>,
     app_handle: AppHandle,
     current_model_id: Arc<Mutex<Option<String>>>,
@@ -284,6 +296,8 @@ impl TranscriptionManager {
     pub fn new(app_handle: &AppHandle, model_manager: Arc<ModelManager>) -> Result<Self> {
         let manager = Self {
             engine: EngineSupervisor::new(!transcribe_gpu_disabled_for_host()),
+            tinyasr: Arc::new(Mutex::new(None)),
+            tinyasr_loaded: Arc::new(AtomicBool::new(false)),
             model_manager,
             app_handle: app_handle.clone(),
             current_model_id: Arc::new(Mutex::new(None)),
@@ -376,9 +390,10 @@ impl TranscriptionManager {
     }
 
     pub fn is_model_loaded(&self) -> bool {
-        // A transcribe-cpp model stays loaded while it is busy, so a batch
-        // run or stream in progress never reads as "unloaded".
-        self.engine.loaded().is_some()
+        // A transcribe-cpp model stays loaded while it is busy, and this atomic
+        // flag keeps the same answer for TinyASR without contending on its
+        // engine-handle mutex during inference.
+        self.engine.loaded().is_some() || self.tinyasr_loaded.load(Ordering::Acquire)
     }
 
     /// Accelerator changes should not disturb the current transcription. Mark
@@ -400,7 +415,9 @@ impl TranscriptionManager {
     /// loaded model id and the UI in step, so the next use loads the model
     /// again and reports why it can't.
     fn forget_model_if_engine_dropped(&self, model_id: &str, error: &str) {
-        if self.engine.loaded().is_some() {
+        // This recovery path is only for transcribe-cpp. Never clear a model
+        // merely because TinyASR is not represented by EngineSupervisor.
+        if self.engine.loaded().is_some() || self.tinyasr_loaded.load(Ordering::Acquire) {
             return;
         }
         {
@@ -467,6 +484,8 @@ impl TranscriptionManager {
     /// it. Only the worker's exit is left to wait for.
     fn begin_unload(&self) -> Unloading {
         let unloading = self.engine.unload();
+        self.tinyasr_loaded.store(false, Ordering::Release);
+        self.tinyasr.lock().unwrap().take();
         self.language_detector.unload();
         {
             let mut current_model = self.current_model_id.lock().unwrap();
@@ -592,6 +611,61 @@ impl TranscriptionManager {
             let mut current_model = self.current_model_id.lock().unwrap();
             *current_model = None;
         }
+
+        if crate::tinyasr_engine::is_tinyasr_model_name(&model_info.filename) {
+            // TinyASR is a distinct batch engine. Drop the previous model before
+            // loading it so the two runtimes never remain active together.
+            self.engine.unload().wait();
+            self.tinyasr_loaded.store(false, Ordering::Release);
+            self.tinyasr.lock().unwrap().take();
+            let tinyasr = match TinyAsrEngine::load_for_app(
+                &model_path,
+                self.model_manager.models_dir(),
+            ) {
+                Ok(engine) => engine,
+                Err(error) => {
+                    let error_msg = format!("TinyASR model load failed: {error:#}");
+                    emit_loading_failed(&error_msg);
+                    return Err(anyhow::anyhow!(error_msg));
+                }
+            };
+            let tinyasr = Arc::new(tinyasr);
+            let languages = tinyasr.languages().to_vec();
+            self.model_manager.set_runtime_capabilities(
+                model_id,
+                false,
+                false,
+                false,
+                languages,
+            );
+            *self.tinyasr.lock().unwrap() = Some(LoadedTinyAsr {
+                model_id: model_id.to_string(),
+                engine: tinyasr,
+            });
+            *self.current_model_id.lock().unwrap() = Some(model_id.to_string());
+            self.tinyasr_loaded.store(true, Ordering::Release);
+            self.touch_activity();
+            let _ = self.app_handle.emit(
+                "model-state-changed",
+                ModelStateEvent {
+                    event_type: "loading_completed".to_string(),
+                    model_id: Some(model_id.to_string()),
+                    model_name: Some(model_info.name.clone()),
+                    error: None,
+                },
+            );
+            for source in [NoticeSource::Dictation, NoticeSource::Model] {
+                for code in [NoticeCode::ModelLoadFailed, NoticeCode::NoModelSelected] {
+                    notices::clear_matching(&self.app_handle, source, Some(code));
+                }
+            }
+            info!("Loaded TinyASR model '{}'", model_id);
+            return Ok(());
+        }
+
+        // Loading a transcribe-cpp model replaces any in-process TinyASR model.
+        self.tinyasr_loaded.store(false, Ordering::Release);
+        self.tinyasr.lock().unwrap().take();
 
         // The backend is chosen at load time. With an explicit
         // `device_index` (the --device-index flag) hard-select that
@@ -772,11 +846,17 @@ impl TranscriptionManager {
         current_model.clone()
     }
 
-    /// The compute backend the currently-loaded engine is bound to, for
-    /// diagnostics (e.g. confirming `--device-index` actually bound a GPU rather
-    /// than falling back to CPU/auto); `None` when no model is loaded.
+    /// The compute backend for transcribe-cpp diagnostics. TinyASR is CPU-only
+    /// and reports its own label; `None` means neither engine has a loaded model.
     pub fn current_backend(&self) -> Option<String> {
-        self.engine.loaded().map(|info| info.backend)
+        self.engine
+            .loaded()
+            .map(|info| info.backend)
+            .or_else(|| {
+                self.tinyasr_loaded
+                    .load(Ordering::Acquire)
+                    .then(|| "TinyASR CPU".to_string())
+            })
     }
 
     /// Whether a file job is queued or running, which holds the model.
@@ -863,11 +943,22 @@ impl TranscriptionManager {
 
         let model_id = self.get_current_model().unwrap_or_default();
 
+        // TinyASR is loaded separately and deliberately uses the batch path.
+        if self.tinyasr_loaded.load(Ordering::Acquire) {
+            info!(
+                "Live preview: model '{}' is TinyASR (batch-only); using batch transcription",
+                model_id
+            );
+            self.router.clear();
+            drain_until_finalize(rx);
+            return;
+        }
+
         // The loaded model (not the ModelManager copy) is the source of truth
-        // for run-path capabilities.
+        // for transcribe-cpp run-path capabilities.
         let Some(info) = self.engine.loaded() else {
             info!(
-                "Live preview: model '{}' is not a loaded transcribe-cpp model; \
+                "Live preview: model '{}' has no loaded transcribe-cpp engine; \
                  streaming is unavailable, using batch transcription",
                 model_id
             );
@@ -1063,11 +1154,79 @@ impl TranscriptionManager {
     /// is under way.
     fn decode_batch(&self, audio: Vec<f32>) -> Result<RunOutcome> {
         // A cancel from here on (during the model-load wait or chunk planning
-        // included) stops every run of this transcription.
+        // included) stops every transcribe-cpp run of this transcription.
         let mark = self.engine.cancel_mark();
         self.touch_activity();
+        {
+            let mut is_loading = self.is_loading.lock().unwrap();
+            while *is_loading {
+                is_loading = self.loading_condvar.wait(is_loading).unwrap();
+            }
+        }
+        let tinyasr = self.tinyasr.lock().unwrap().clone();
+        if let Some(loaded) = tinyasr {
+            return self.transcribe_tinyasr(&loaded, audio);
+        }
         let batch = self.batch_context(&audio)?;
         self.transcribe_cpp(mark, batch, audio)
+    }
+
+    fn transcribe_tinyasr(&self, loaded: &LoadedTinyAsr, audio: Vec<f32>) -> Result<RunOutcome> {
+        let settings = get_settings(&self.app_handle);
+        let model_info = self.model_manager.get_model_info(&loaded.model_id);
+        let plan = crate::language_detection::plan_for(&settings, model_info.as_ref(), false);
+        let speech = if plan.detects() {
+            Some(self.detection_speech(&settings, &audio))
+        } else {
+            Some(Vec::new())
+        };
+        let mut language = plan.decide(speech.as_deref(), |speech, allowed| {
+            let path = self
+                .model_manager
+                .language_detector_path()
+                .ok_or(IdentifyError::Missing)?;
+            self.language_detector
+                .identify(&path, speech, allowed)
+                .map_err(IdentifyError::Failed)
+        });
+        let languages = loaded.engine.languages();
+        let selected = language.language.as_deref().and_then(|wanted| {
+            languages
+                .iter()
+                .find(|candidate| {
+                    crate::managers::model::canonical_language_code(candidate)
+                        .eq_ignore_ascii_case(
+                            crate::managers::model::canonical_language_code(wanted),
+                        )
+                })
+                .cloned()
+        });
+        let selected = selected.or_else(|| languages.first().cloned()).ok_or_else(|| {
+            anyhow::anyhow!("TinyASR model '{}' advertises no languages", loaded.model_id)
+        })?;
+        if language.language.as_deref() != Some(selected.as_str()) {
+            language = LanguageDecision {
+                language: Some(selected.clone()),
+                source: if languages.len() == 1 {
+                    LanguageSource::Model
+                } else {
+                    LanguageSource::Fallback
+                },
+            };
+        }
+        let text = loaded.engine.transcribe_pcm(&audio, &selected)?;
+        let setup = RunSetup {
+            run_options: RunOptions::default(),
+            language,
+            languages: languages.to_vec(),
+            applied_language_hint: Some(selected),
+            output_was_translated: false,
+        };
+        Ok(RunOutcome {
+            setup,
+            text,
+            model_detected_language: None,
+        })
     }
 
     /// Waits out any model load, then reads what a batch transcription of
